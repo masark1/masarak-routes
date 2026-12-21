@@ -1,0 +1,51 @@
+name: build-routes-sa
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "11"
+      - name: tools
+        run: |
+          cat > pom.xml <<'X'
+          <project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>ghb</artifactId><version>1</version>
+          <dependencies><dependency><groupId>com.graphhopper</groupId><artifactId>graphhopper-reader-osm</artifactId><version>0.13.0</version></dependency>
+          <dependency><groupId>org.slf4j</groupId><artifactId>slf4j-simple</artifactId><version>1.7.26</version></dependency></dependencies></project>
+          X
+          mvn -q dependency:copy-dependencies -DoutputDirectory=lib
+          cat > Build.java <<'X'
+          import com.graphhopper.*;
+          import com.graphhopper.reader.osm.GraphHopperOSM;
+          import com.graphhopper.routing.util.EncodingManager;
+          public class Build {
+            public static void main(String[] a) {
+              GraphHopper gh = new GraphHopperOSM().forDesktop();
+              gh.setDataReaderFile(a[0]);
+              gh.setGraphHopperLocation(a[1]);
+              gh.setEncodingManager(new EncodingManager.Builder(4).add(new com.graphhopper.routing.util.parsers.OSMMaxSpeedParser()).add(new com.graphhopper.routing.util.CarFlagEncoder()).build());
+              gh.setCHEnabled(true);
+              gh.importOrLoad();
+              gh.close();
+            }
+          }
+          X
+          javac -cp "lib/*" -d out Build.java
+          pip install -q osmium
+      - name: build sa
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -sfL --retry 3 -o c.osm.pbf "https://download.openstreetmap.fr/extracts/asia/saudi_arabia-latest.osm.pbf"
+          java -Xmx12g -cp "out:lib/*" Build c.osm.pbf w/gh-car
+          python3 poi.py c.osm.pbf w/raw.tsv
+          sort -u w/raw.tsv > w/places.tsv && rm w/raw.tsv
+          ls -l w/gh-car
+          cd w && zip -qr ../routes-sa.zip gh-car places.tsv && cd ..
+          ls -l routes-sa.zip
+          gh release upload routes-1 routes-sa.zip --clobber -R "$GITHUB_REPOSITORY"
