@@ -1,0 +1,83 @@
+name: build-routes
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release view routes-1 -R "$GITHUB_REPOSITORY" || gh release create routes-1 -R "$GITHUB_REPOSITORY" --title "routes-1" --notes "Road files for Masarak Al-Awal. Data (c) OpenStreetMap contributors, ODbL."
+  build:
+    needs: release
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        include:
+          - {code: ae, url: "https://download.openstreetmap.fr/extracts/asia/united_arab_emirates-latest.osm.pbf"}
+          - {code: om, url: "https://download.openstreetmap.fr/extracts/asia/oman-latest.osm.pbf"}
+          - {code: qa, url: "https://download.openstreetmap.fr/extracts/asia/qatar-latest.osm.pbf"}
+          - {code: kw, url: "https://download.openstreetmap.fr/extracts/asia/kuwait-latest.osm.pbf"}
+          - {code: bh, url: "https://download.openstreetmap.fr/extracts/asia/bahrain-latest.osm.pbf"}
+          - {code: lb, url: "https://download.openstreetmap.fr/extracts/asia/lebanon-latest.osm.pbf"}
+          - {code: ps, url: "https://download.openstreetmap.fr/extracts/asia/palestine-latest.osm.pbf"}
+          - {code: dj, url: "https://download.openstreetmap.fr/extracts/africa/djibouti-latest.osm.pbf"}
+          - {code: mr, url: "https://download.openstreetmap.fr/extracts/africa/mauritania-latest.osm.pbf"}
+          - {code: tn, url: "https://download.openstreetmap.fr/extracts/africa/tunisia-latest.osm.pbf"}
+          - {code: eg, url: "https://download.openstreetmap.fr/extracts/africa/egypt-latest.osm.pbf"}
+          - {code: sd, url: "https://download.openstreetmap.fr/extracts/africa/sudan-latest.osm.pbf"}
+          - {code: ma, url: "https://download.openstreetmap.fr/extracts/africa/morocco-latest.osm.pbf"}
+          - {code: dz, url: "https://download.openstreetmap.fr/extracts/africa/algeria-latest.osm.pbf"}
+          - {code: jo, url: "https://download.geofabrik.de/asia/jordan-latest.osm.pbf"}
+          - {code: iq, url: "https://download.geofabrik.de/asia/iraq-latest.osm.pbf"}
+          - {code: ye, url: "https://download.geofabrik.de/asia/yemen-latest.osm.pbf"}
+          - {code: sy, url: "https://download.geofabrik.de/asia/syria-latest.osm.pbf"}
+          - {code: ly, url: "https://download.geofabrik.de/africa/libya-latest.osm.pbf"}
+          - {code: so, url: "https://download.geofabrik.de/africa/somalia-latest.osm.pbf"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "11"
+      - name: tools
+        run: |
+          cat > pom.xml <<'X'
+          <project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>ghb</artifactId><version>1</version>
+          <dependencies><dependency><groupId>com.graphhopper</groupId><artifactId>graphhopper-reader-osm</artifactId><version>0.13.0</version></dependency>
+          <dependency><groupId>org.slf4j</groupId><artifactId>slf4j-simple</artifactId><version>1.7.26</version></dependency></dependencies></project>
+          X
+          mvn -q dependency:copy-dependencies -DoutputDirectory=lib
+          cat > Build.java <<'X'
+          import com.graphhopper.*;
+          import com.graphhopper.reader.osm.GraphHopperOSM;
+          import com.graphhopper.routing.util.EncodingManager;
+          public class Build {
+            public static void main(String[] a) {
+              GraphHopper gh = new GraphHopperOSM().forDesktop();
+              gh.setDataReaderFile(a[0]);
+              gh.setGraphHopperLocation(a[1]);
+              gh.setEncodingManager(new EncodingManager.Builder(4).add(new com.graphhopper.routing.util.parsers.OSMMaxSpeedParser()).add(new com.graphhopper.routing.util.CarFlagEncoder()).build());
+              gh.setCHEnabled(true);
+              gh.importOrLoad();
+              gh.close();
+            }
+          }
+          X
+          javac -cp "lib/*" -d out Build.java
+          pip install -q osmium
+      - name: build ${{ matrix.code }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -sfL --retry 3 -o c.osm.pbf "${{ matrix.url }}"
+          java -Xmx12g -cp "out:lib/*" Build c.osm.pbf w/gh-car
+          python3 poi.py c.osm.pbf w/raw.tsv
+          sort -u w/raw.tsv > w/places.tsv && rm w/raw.tsv
+          ls -l w/gh-car
+          cd w && zip -qr ../routes-${{ matrix.code }}.zip gh-car places.tsv && cd ..
+          ls -l routes-${{ matrix.code }}.zip
+          gh release upload routes-1 routes-${{ matrix.code }}.zip --clobber -R "$GITHUB_REPOSITORY"
