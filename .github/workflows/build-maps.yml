@@ -1,0 +1,62 @@
+name: build-maps
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release view maps-1 -R "$GITHUB_REPOSITORY" || gh release create maps-1 -R "$GITHUB_REPOSITORY" --title "maps-1" --notes "Country map files for Masarak Al-Awal (MBTiles, OpenMapTiles layers). OpenFreeMap (c) OpenMapTiles, data (c) OpenStreetMap contributors, ODbL."
+  build:
+    needs: release
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - {code: sa, a3: "SAU"}
+          - {code: ae, a3: "ARE"}
+          - {code: kw, a3: "KWT"}
+          - {code: qa, a3: "QAT"}
+          - {code: bh, a3: "BHR"}
+          - {code: om, a3: "OMN"}
+          - {code: eg, a3: "EGY"}
+          - {code: jo, a3: "JOR"}
+          - {code: iq, a3: "IRQ"}
+          - {code: ye, a3: "YEM"}
+          - {code: sy, a3: "SYR"}
+          - {code: lb, a3: "LBN"}
+          - {code: ps, a3: "PSX ISR"}
+          - {code: ly, a3: "LBY"}
+          - {code: tn, a3: "TUN"}
+          - {code: dz, a3: "DZA"}
+          - {code: ma, a3: "MAR SAH"}
+          - {code: mr, a3: "MRT"}
+          - {code: sd, a3: "SDN"}
+          - {code: so, a3: "SOM SOL"}
+          - {code: dj, a3: "DJI"}
+    steps:
+      - uses: actions/checkout@v4
+      - name: tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download -R protomaps/go-pmtiles --pattern '*Linux_x86_64.tar.gz' -O pmt.tgz
+          tar xzf pmt.tgz pmtiles
+          pip install -q pmtiles shapely pyshp
+          curl -sfL --retry 3 -o ne.zip https://naciscdn.org/naturalearth/10m/cultural/ne_10m_admin_0_countries.zip
+          unzip -oq ne.zip
+      - name: build ${{ matrix.code }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 maps/region.py "${{ matrix.a3 }}"
+          V=$(curl -sfL --retry 3 https://btrfs.openfreemap.com/files.txt | grep -oE 'areas/planet/[0-9a-z_]+/tiles.pmtiles' | tail -1)
+          echo "source: $V"
+          ./pmtiles extract "https://btrfs.openfreemap.com/$V" c.pmtiles --region=region.geojson --maxzoom=14 --download-threads=2 -q
+          python3 maps/pm2mb.py c.pmtiles ${{ matrix.code }}.mbtiles "${{ matrix.code }} (OpenFreeMap)"
+          ls -l ${{ matrix.code }}.mbtiles
+          gh release upload maps-1 ${{ matrix.code }}.mbtiles --clobber -R "$GITHUB_REPOSITORY"
